@@ -3,7 +3,12 @@ name: Tests
 on:
   push:
     branches: [main]
+    paths-ignore: &docs
+      - README.md
+      - CHANGELOG.md
+      - doc/**
   pull_request:
+    paths-ignore: *docs
   workflow_dispatch:
 
 permissions:
@@ -14,11 +19,46 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    name: Select test platforms
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.release.outputs.mode }}
+      runners: ${{ steps.release.outputs.runners }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the release once before starting platform runners
+        id: release
+        shell: bash
+        run: |
+          repository=$(jq -er .repository dnix.json | sed 's/\.git$//; s#/$##')
+          tag="native-$(jq -er .release dnix.lock)"
+          status=$(curl --proto '=https' -sSIL --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' "$repository/releases/tag/$tag")
+          case "$status" in
+            200)
+              echo mode=prebuilt >> "$GITHUB_OUTPUT"
+              echo 'runners=["ubuntu-24.04", "macos-26", "windows-latest"]' >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              # Windows needs a published DLL. Apple source builds require the pinned Xcode.
+              echo mode=source >> "$GITHUB_OUTPUT"
+              echo 'runners=["ubuntu-24.04", "xcode-27"]' >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Could not check $tag (HTTP $status)"
+              exit 1
+              ;;
+          esac
+
   flutter:
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, xcode-27, windows-latest]
+        os: ${{ fromJSON(needs.plan.outputs.runners) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -30,31 +70,19 @@ jobs:
           flutter-version: 3.47.2
           channel: stable
           cache: true
-      # The hook builds through the Nix flake; before the first native
-      # release that is the only path, and it is unavailable on Windows.
       - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
-        if: runner.os != 'Windows'
-      - run: flutter pub get
-      - run: dart analyze hook tool test
-      # Prebuilt libraries exist once the lock's release is published from the
-      # default branch of the repository dnix.json names; until then only
-      # hosts with Nix can build them.
-      - name: Check whether the lock's release is published
-        id: release
-        shell: bash
-        run: |
-          repository=$(jq -r .repository dnix.json | sed 's/\.git$//; s#/$##')
-          tag="native-$(jq -r .release dnix.lock)"
-          echo "published=$([ "$(curl -s -o /dev/null -w '%{http_code}' "$repository/releases/tag/$tag")" = 200 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+        if: needs.plan.outputs.mode == 'source'
       - name: Choose the build mode
         shell: bash
-        run: echo '${{ steps.release.outputs.published == 'true' && 'prebuilt' || 'source' }}' > .dnix-build
+        run: echo "${{ needs.plan.outputs.mode }}" > .dnix-build
+      - run: flutter pub get --no-example
+      - name: Analyze the package
+        if: matrix.os == 'ubuntu-24.04'
+        run: dart analyze hook tool test
       - name: Run flutter test
-        if: runner.os != 'Windows' || steps.release.outputs.published == 'true'
         shell: bash
         run: |
-          if ! flutter test 2>&1 | tee test.log; then
+          if ! flutter test --no-pub 2>&1 | tee test.log; then
             echo "::error::$(tail -c 1500 test.log | tr '\n' ' ')"
             exit 1
           fi
-
