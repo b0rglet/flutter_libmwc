@@ -1,5 +1,7 @@
 ## Unreleased
 
+* Use dnix 0.1.0 from pub.dev and pin the native build and CI to the
+  matching release commit.
 * **Breaking change:** `Libmwc.startMwcMqsListener` is asynchronous and
   returns a `MwcMqsListenerStartResult` saying whether it started a listener,
   kept the wallet's running one, kept another wallet's, or deferred to the
@@ -39,8 +41,8 @@
   `native_build`, `prebuilt_manifest_url` and `prebuilt_manifest_sha256` user
   defines are no longer read: pinning this package's commit pins its
   libraries.
-* Every change is built on four hosts, which must produce the bytes
-  `dnix.lock` records; the default branch publishes the release it names.
+* When native build inputs change, CI checks the outputs from four hosts
+  against `dnix.lock`. The default branch publishes the release it names.
 * A Linux arm64 library, which before could only be built from source.
 
 ## 0.0.1
